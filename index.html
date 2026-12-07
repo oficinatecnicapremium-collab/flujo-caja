@@ -36,13 +36,16 @@
         </div>
         <div>
           <h1 class="text-sm font-bold tracking-tight text-slate-900 leading-tight">Flujo de Caja Personal</h1>
-          <p class="text-[11px] font-medium text-slate-500 flex items-center gap-1">
-            <span class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-            Hoja Dic.26 · Soles (S/)
+          <p id="sync-status-text" class="text-[11px] font-medium text-slate-500 flex items-center gap-1">
+            <span id="sync-dot" class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+            <span id="sync-label">Hoja Dic.26 · Local</span>
           </p>
         </div>
       </div>
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-1">
+        <button id="btn-sync" title="Sincronizar con Google Sheets" class="p-2 rounded-xl text-slate-600 hover:bg-slate-100 active:scale-95 transition">
+          <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+        </button>
         <button id="btn-export-csv" title="Descargar CSV para Excel" class="p-2 rounded-xl text-slate-600 hover:bg-slate-100 active:scale-95 transition">
           <i data-lucide="download" class="w-4 h-4"></i>
         </button>
@@ -300,6 +303,14 @@
         </button>
       </div>
       <div class="p-5 overflow-y-auto space-y-4">
+        <div class="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold text-emerald-900">Sincronización Google Sheets (2 vías)</span>
+            <span id="modal-sync-badge" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white text-slate-500 border border-slate-200">Sin vincular</span>
+          </div>
+          <input id="edit-sync-url" type="url" placeholder="Pega aquí tu URL de Apps Script (https://script.google.com/...)" class="w-full px-3 py-2 text-xs bg-white border border-emerald-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          <p class="text-[10px] text-emerald-800/80 leading-relaxed">Lo que registres aquí se escribe en tu hoja Dic.26, y lo que cambies en la hoja aparece aquí al sincronizar.</p>
+        </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1">Sueldo (S/)</label>
@@ -394,6 +405,98 @@
     ];
 
     const STORAGE_KEY = 'flujo_caja_dic26_v1';
+    const SYNC_URL_KEY = 'flujo_caja_sync_url_v1';
+
+    function getSyncUrl() {
+      try { return localStorage.getItem(SYNC_URL_KEY) || ''; } catch (e) { return ''; }
+    }
+    function setSyncUrl(url) {
+      try { localStorage.setItem(SYNC_URL_KEY, (url || '').trim()); } catch (e) {}
+    }
+    function setSyncBadge(status, text) {
+      const dot = document.getElementById('sync-dot');
+      const lbl = document.getElementById('sync-label');
+      const badge = document.getElementById('modal-sync-badge');
+      if (!dot || !lbl) return;
+      if (status === 'syncing') {
+        dot.className = 'inline-block w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse';
+        lbl.textContent = text || 'Sincronizando...';
+      } else if (status === 'connected') {
+        dot.className = 'inline-block w-1.5 h-1.5 rounded-full bg-emerald-500';
+        lbl.textContent = text || 'Hoja Dic.26 · En línea';
+        if (badge) { badge.textContent = 'Conectado'; badge.className = 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800'; }
+      } else if (status === 'error') {
+        dot.className = 'inline-block w-1.5 h-1.5 rounded-full bg-rose-500';
+        lbl.textContent = text || 'Error de conexión';
+        if (badge) { badge.textContent = 'Error'; badge.className = 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700'; }
+      } else {
+        dot.className = 'inline-block w-1.5 h-1.5 rounded-full bg-slate-400';
+        lbl.textContent = 'Hoja Dic.26 · Local';
+        if (badge) { badge.textContent = 'Sin vincular'; badge.className = 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white text-slate-500 border border-slate-200'; }
+      }
+    }
+
+    async function pullFromSheet(silent = false) {
+      const url = getSyncUrl();
+      if (!url) { setSyncBadge('local'); return false; }
+      setSyncBadge('syncing', 'Sincronizando...');
+      try {
+        const res = await fetch(url, { method: 'GET' });
+        const data = await res.json();
+        if (data && data.ok && Array.isArray(data.categories) && Array.isArray(data.transactions)) {
+          if (data.income) state.income = data.income;
+          // Preserve icons from default categories
+          const iconMap = {};
+          DEFAULT_CATEGORIES.forEach(c => { iconMap[c.id] = c.icon; });
+          state.categories = data.categories.map(c => ({
+            id: c.id,
+            name: c.name,
+            icon: iconMap[c.id] || '📌',
+            budget: Number(c.budget) || 0
+          }));
+          state.transactions = data.transactions.map((t, idx) => ({
+            id: t.id || (idx + 1),
+            row: t.row || null,
+            date: t.date,
+            concept: t.concept,
+            amount: Number(t.amount) || 0,
+            category: t.category
+          }));
+          saveState();
+          populateCategoryFilter();
+          renderAll();
+          setSyncBadge('connected', 'Hoja Dic.26 · Sincronizado');
+          if (!silent) showToast('Sincronizado con Google Sheets');
+          return true;
+        }
+        throw new Error(data && data.error ? data.error : 'Respuesta inválida');
+      } catch (err) {
+        setSyncBadge('error', 'Sin conexión al Sheet');
+        if (!silent) showToast('No se pudo sincronizar con el Sheet');
+        return false;
+      }
+    }
+
+    async function pushToSheet(action, payload) {
+      const url = getSyncUrl();
+      if (!url) return;
+      setSyncBadge('syncing', 'Guardando en Sheet...');
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action, ...payload })
+        });
+        const data = await res.json();
+        if (data && data.ok) {
+          await pullFromSheet(true);
+        } else {
+          setSyncBadge('error', 'Error al guardar');
+        }
+      } catch (err) {
+        setSyncBadge('error', 'Guardado solo local');
+      }
+    }
 
     function loadState() {
       try {
@@ -783,11 +886,13 @@
       container.querySelectorAll('[data-confirm-del]').forEach(btn => {
         btn.addEventListener('click', () => {
           const id = Number(btn.dataset.confirmDel);
+          const targetTx = state.transactions.find(t => t.id === id);
           state.transactions = state.transactions.filter(t => t.id !== id);
           pendingDeleteId = null;
           saveState();
           renderAll();
           showToast('Movimiento eliminado');
+          if (targetTx) pushToSheet('delete', { transaction: targetTx });
         });
       });
     }
@@ -861,6 +966,7 @@
         category: selectedCategory
       });
 
+      const newTx = state.transactions[state.transactions.length - 1];
       saveState();
       if (tg && tg.HapticFeedback) {
         try { tg.HapticFeedback.notificationOccurred('success'); } catch (err) {}
@@ -869,6 +975,7 @@
       document.getElementById('input-concept').value = '';
       renderAll();
       showToast(`Distribuido en ${selectedCategory}`);
+      pushToSheet('add', { transaction: newTx });
     });
 
     // Flow View Mode Toggle
@@ -894,6 +1001,8 @@
 
     // Settings Modal
     function openSettings() {
+      document.getElementById('edit-sync-url').value = getSyncUrl();
+      setSyncBadge(getSyncUrl() ? 'connected' : 'local');
       document.getElementById('edit-sueldo').value = state.income.sueldo;
       document.getElementById('edit-condicion').value = state.income.condicion;
       document.getElementById('edit-budgets-list').innerHTML = state.categories.map(c => `
@@ -911,7 +1020,9 @@
       document.getElementById('settings-modal').classList.add('hidden');
     });
 
-    document.getElementById('btn-save-settings').addEventListener('click', () => {
+    document.getElementById('btn-save-settings').addEventListener('click', async () => {
+      const syncUrlVal = document.getElementById('edit-sync-url').value.trim();
+      setSyncUrl(syncUrlVal);
       state.income.sueldo = parseFloat(document.getElementById('edit-sueldo').value) || 0;
       state.income.condicion = parseFloat(document.getElementById('edit-condicion').value) || 0;
       document.querySelectorAll('[data-budget-id]').forEach(inp => {
@@ -921,7 +1032,22 @@
       saveState();
       document.getElementById('settings-modal').classList.add('hidden');
       renderAll();
-      showToast('Presupuestos actualizados');
+      if (syncUrlVal) {
+        await pushToSheet('update_config', { income: state.income, categories: state.categories });
+        showToast('Configuración sincronizada');
+      } else {
+        setSyncBadge('local');
+        showToast('Presupuestos actualizados');
+      }
+    });
+
+    document.getElementById('btn-sync').addEventListener('click', () => {
+      if (!getSyncUrl()) {
+        openSettings();
+        showToast('Pega tu URL de Google Sheets aquí');
+      } else {
+        pullFromSheet(false);
+      }
     });
 
     document.getElementById('btn-reset-default').addEventListener('click', () => {
@@ -957,6 +1083,11 @@
     document.getElementById('input-date').value = '2026-12-06';
     populateCategoryFilter();
     renderAll();
+    if (getSyncUrl()) {
+      pullFromSheet(true);
+    } else {
+      setSyncBadge('local');
+    }
   </script>
 </body>
 </html>
